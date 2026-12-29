@@ -6,12 +6,14 @@ AI Nexus is a multi-tenant business automation platform starter for customer ope
 
 - Next.js 16.5.2 + React 19.3 + TypeScript dashboard with responsive navigation, authentication, CRM lead view, support tickets, knowledge, assistant, ML benchmark, agent review, voice and workflow pages.
 - NestJS 11 API with validated configuration, OpenAPI, rate limiting, secure cookies, JWT access tokens, rotating refresh tokens, bcrypt password hashing, membership-based RBAC and tenant-scoped queries.
-- PostgreSQL schema and first migration for users, organizations, memberships, CRM, tickets, knowledge chunks, conversations, workflows, approvals and audit events. The migration enables pgvector and creates a vector index.
+- PostgreSQL schema and migrations for users, organizations, memberships, CRM, tickets, knowledge chunks (`pgvector`), user-scoped conversations, persistent user memories (`UserMemory`), workflows, approvals and audit events.
+- Persistent user identity & ChatGPT-style long-term memory (`PATCH /me`, `/memories` CRUD) scoped by authenticated `userId` and `organizationId`, with automatic secret/credential filtering and personalization in both text and voice sessions.
+- Persistent conversation history with New Chat, rename (`PATCH /assistant/conversations/:id`), delete (`DELETE /assistant/conversations/:id`), and search (`GET /assistant/conversations?q=...`).
+- Real-time Voice assistant powered by Google Gemini Live Interactions API over browser WebRTC (`gemini-live-1`) using short-lived interaction-scoped tokens, barge-in interruption, mute/pause/resume, device selection, and tenant-scoped RAG tool calls.
 - FastAPI AI service with a Google Gemini provider, PDF/TXT/DOCX extraction, Gemini embeddings, conversational generation and organization-filtered pgvector retrieval. OpenAI and clearly labeled development preview providers remain available.
 - A constrained support agent flow: draft and rule-based priority recommendation, approval by an organization administrator, then explicit execution of the ticket-priority update with an audit event.
 - Redis/BullMQ workflow execution records with retry policy. The current workflow worker records runs; it does not perform external actions.
 - Real database-backed dashboard and analytics, plus a clearly labeled public-data ML benchmark and reusable supervised baseline trainer.
-- Browser-native voice recognition and speech synthesis where available. It is turn-based over HTTP, not continuous real-time audio.
 
 ## Architecture and setup
 
