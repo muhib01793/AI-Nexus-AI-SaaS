@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Headers, NotFoundException, Param, Post, Req, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Headers, NotFoundException, Optional, Param, Patch, Post, Query, Req, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { InjectQueue } from '@nestjs/bullmq';
@@ -10,6 +10,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { TenantGuard } from '../auth/tenant.guard';
 import { AiClient } from './ai.client';
+import { containsSensitiveData, MemoryService } from './memory.service';
 
 class CreateTicketDto { @ApiProperty({ minLength: 2, maxLength: 200 }) @IsString() @Length(2, 200) subject!: string; @ApiProperty({ minLength: 5, maxLength: 10000 }) @IsString() @Length(5, 10000) description!: string; @ApiPropertyOptional({ enum: ['LOW','NORMAL','HIGH','URGENT'] }) @IsOptional() @IsIn(['LOW','NORMAL','HIGH','URGENT']) priority?: 'LOW'|'NORMAL'|'HIGH'|'URGENT'; }
 class CreateCustomerDto { @ApiProperty({ minLength: 2, maxLength: 160 }) @IsString() @Length(2, 160) name!: string; @ApiPropertyOptional() @IsOptional() @IsString() @Length(3, 254) email?: string; @ApiPropertyOptional() @IsOptional() @IsString() @Length(1, 160) company?: string; }
@@ -20,17 +21,61 @@ class VoiceTranscriptDto { @ApiProperty({ enum: ['user', 'assistant'] }) @IsIn([
 class VoiceKnowledgeDto { @ApiProperty({ minLength: 1, maxLength: 2000 }) @IsString() @Length(1, 2000) query!: string; }
 class VoiceEndDto { @ApiProperty() @IsString() @Length(1, 256) interactionId!: string; @ApiProperty() @IsString() @Length(20, 512) authToken!: string; }
 class CreateWorkflowDto { @ApiProperty({ minLength: 2, maxLength: 120 }) @IsString() @Length(2, 120) name!: string; @ApiProperty({ minLength: 2, maxLength: 80 }) @IsString() @Length(2, 80) trigger!: string; }
+class UpdateProfileDto { @ApiProperty({ minLength: 1, maxLength: 120 }) @IsString() @Length(1, 120) name!: string; }
+class CreateMemoryDto { @ApiProperty({ minLength: 2, maxLength: 500 }) @IsString() @Length(2, 500) content!: string; @ApiPropertyOptional({ enum: ['identity', 'preference', 'project', 'general'] }) @IsOptional() @IsIn(['identity', 'preference', 'project', 'general']) category?: 'identity' | 'preference' | 'project' | 'general'; }
+class UpdateMemoryDto { @ApiProperty({ minLength: 2, maxLength: 500 }) @IsString() @Length(2, 500) content!: string; @ApiPropertyOptional({ enum: ['identity', 'preference', 'project', 'general'] }) @IsOptional() @IsIn(['identity', 'preference', 'project', 'general']) category?: 'identity' | 'preference' | 'project' | 'general'; }
+class RenameConversationDto { @ApiProperty({ minLength: 1, maxLength: 120 }) @IsString() @Length(1, 120) title!: string; }
 type Ctx = Request & { user: { sub: string }; organizationId: string; membershipRole: string };
 type UploadFile = { buffer: Buffer; mimetype: string; originalname: string };
+
+function makeConversationTitle(question: string): string {
+  const cleaned = question.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return 'AI Assistant';
+  return cleaned.length > 60 ? `${cleaned.slice(0, 57)}…` : cleaned;
+}
 
 @Controller()
 @ApiTags('business')
 @UseGuards(JwtAuthGuard, TenantGuard)
 export class BusinessController {
-  constructor(private db: PrismaService, private ai: AiClient, @InjectQueue('workflow-execution') private queue: Queue) {}
+  constructor(private db: PrismaService, private ai: AiClient, @InjectQueue('workflow-execution') private queue: Queue, @Optional() private memory?: MemoryService) {}
   @Get('me') async me(@Req() req: Ctx) {
     const user = await this.db.user.findUniqueOrThrow({ where: { id: req.user.sub }, select: { id: true, name: true, email: true } });
     return { user, organizationId: req.organizationId, role: req.membershipRole };
+  }
+  @Patch('me') async updateProfile(@Req() req: Ctx, @Body() dto: UpdateProfileDto) {
+    const name = dto.name.trim();
+    if (!name) throw new BadRequestException('Name cannot be empty');
+    const user = await this.db.user.update({ where: { id: req.user.sub }, data: { name }, select: { id: true, name: true, email: true } });
+    await this.db.auditEvent.create({ data: { organizationId: req.organizationId, actorId: req.user.sub, action: 'profile.updated', entityType: 'User', entityId: req.user.sub } });
+    return { user };
+  }
+  @Get('memories') memories(@Req() req: Ctx) {
+    return this.db.userMemory.findMany({ where: { userId: req.user.sub, organizationId: req.organizationId }, orderBy: { updatedAt: 'desc' }, take: 50 });
+  }
+  @Post('memories') async createMemory(@Req() req: Ctx, @Body() dto: CreateMemoryDto) {
+    const content = dto.content.trim();
+    if (!content) throw new BadRequestException('Memory content is required');
+    if (containsSensitiveData(content)) throw new BadRequestException('Sensitive credentials or secrets cannot be stored in memory');
+    return this.db.userMemory.create({
+      data: { userId: req.user.sub, organizationId: req.organizationId, category: dto.category ?? 'general', content, source: 'manual' },
+    });
+  }
+  @Patch('memories/:id') async updateMemory(@Req() req: Ctx, @Param('id') id: string, @Body() dto: UpdateMemoryDto) {
+    const content = dto.content.trim();
+    if (!content) throw new BadRequestException('Memory content is required');
+    if (containsSensitiveData(content)) throw new BadRequestException('Sensitive credentials or secrets cannot be stored in memory');
+    const updated = await this.db.userMemory.updateMany({
+      where: { id, userId: req.user.sub, organizationId: req.organizationId },
+      data: { content, ...(dto.category ? { category: dto.category } : {}) },
+    });
+    if (!updated.count) throw new NotFoundException('Memory not found');
+    return this.db.userMemory.findFirstOrThrow({ where: { id, userId: req.user.sub, organizationId: req.organizationId } });
+  }
+  @Delete('memories/:id') async deleteMemory(@Req() req: Ctx, @Param('id') id: string) {
+    const deleted = await this.db.userMemory.deleteMany({ where: { id, userId: req.user.sub, organizationId: req.organizationId } });
+    if (!deleted.count) throw new NotFoundException('Memory not found');
+    return { deleted: true };
   }
   @Get('organizations') organizations(@Req() req: Ctx) { return this.db.membership.findMany({ where: { userId: req.user.sub }, include: { organization: { select: { id: true, name: true, slug: true } } } }); }
   @Get('dashboard') async dashboard(@Req() req: Ctx) {
@@ -86,12 +131,22 @@ export class BusinessController {
     return { deleted: true };
   }
   @Post('assistant/ask') async ask(@Req() req: Ctx, @Body() dto: AskDto, @Headers('accept') accept: string | undefined, @Res({ passthrough: true }) res: ExpressResponse) {
+    const userId = req.user?.sub;
     const conversation = dto.conversationId
-      ? await this.db.conversation.findFirst({ where: { id: dto.conversationId, organizationId: req.organizationId } })
-      : await this.db.conversation.create({ data: { organizationId: req.organizationId } });
+      ? await this.db.conversation.findFirst({ where: { id: dto.conversationId, organizationId: req.organizationId, ...(userId ? { OR: [{ userId }, { userId: null }] } : {}) } })
+      : await this.db.conversation.create({ data: { organizationId: req.organizationId, ...(userId ? { userId } : {}), title: makeConversationTitle(dto.question) } });
     if (!conversation) throw new NotFoundException('Conversation not found for this organization');
-    const history = await this.db.message.findMany({ where: { conversationId: conversation.id }, orderBy: { createdAt: 'asc' }, take: 20 });
-    const payload = { organization_id: req.organizationId, question: dto.question, history: history.map(m => ({ role: m.role, content: m.content })) };
+    const [history, memoryContext] = await Promise.all([
+      this.db.message.findMany({ where: { conversationId: conversation.id }, orderBy: { createdAt: 'asc' }, take: 20 }),
+      userId && this.memory ? this.memory.loadContext(userId, req.organizationId) : Promise.resolve({} as { userName?: string; memories?: string[] }),
+    ]);
+    const payload = {
+      organization_id: req.organizationId,
+      question: dto.question,
+      history: history.map(m => ({ role: m.role, content: m.content })),
+      ...(memoryContext.userName ? { user_name: memoryContext.userName } : {}),
+      ...(memoryContext.memories?.length ? { memories: memoryContext.memories } : {}),
+    };
     if (accept?.includes('text/event-stream')) {
       const abort = new AbortController();
       const onClose = () => { if (!res.writableEnded) abort.abort(); };
@@ -118,7 +173,18 @@ export class BusinessController {
           await this.db.$transaction([
             this.db.message.create({ data: { conversationId: conversation.id, role: 'user', content: dto.question } }),
             this.db.message.create({ data: { conversationId: conversation.id, role: 'assistant', content: answerText, sources } }),
+            this.db.conversation.update({
+              where: { id: conversation.id },
+              data: {
+                updatedAt: new Date(),
+                ...(conversation.title === 'AI Assistant' ? { title: makeConversationTitle(dto.question) } : {}),
+                ...(userId && !conversation.userId ? { userId } : {}),
+              },
+            }),
           ]);
+          if (userId && this.memory) {
+            await this.memory.recordFromMessage(userId, req.organizationId, dto.question).catch(() => undefined);
+          }
         }
       } catch (cause) {
         if (!abort.signal.aborted && !res.writableEnded) {
@@ -136,32 +202,87 @@ export class BusinessController {
     await this.db.$transaction([
       this.db.message.create({ data: { conversationId: conversation.id, role: 'user', content: dto.question } }),
       this.db.message.create({ data: { conversationId: conversation.id, role: 'assistant', content: output.answer ?? '', sources: output.sources ?? [] } }),
+      this.db.conversation.update({
+        where: { id: conversation.id },
+        data: {
+          updatedAt: new Date(),
+          ...(conversation.title === 'AI Assistant' ? { title: makeConversationTitle(dto.question) } : {}),
+          ...(userId && !conversation.userId ? { userId } : {}),
+        },
+      }),
     ]);
+    if (userId && this.memory) {
+      await this.memory.recordFromMessage(userId, req.organizationId, dto.question).catch(() => undefined);
+    }
     return { conversationId: conversation.id, ...output };
   }
-  @Get('assistant/conversations') conversations(@Req() req: Ctx) { return this.db.conversation.findMany({ where: { organizationId: req.organizationId }, include: { messages: { orderBy: { createdAt: 'asc' }, take: 50 } }, orderBy: { createdAt: 'desc' }, take: 50 }); }
+  @Get('assistant/conversations') conversations(@Req() req: Ctx, @Query('q') q?: string) {
+    const query = q?.trim();
+    return this.db.conversation.findMany({
+      where: {
+        organizationId: req.organizationId,
+        userId: req.user.sub,
+        ...(query ? {
+          OR: [
+            { title: { contains: query, mode: 'insensitive' } },
+            { messages: { some: { content: { contains: query, mode: 'insensitive' } } } },
+          ],
+        } : {}),
+      },
+      include: { messages: { orderBy: { createdAt: 'asc' }, take: 50 } },
+      orderBy: { updatedAt: 'desc' },
+      take: 50,
+    });
+  }
+  @Patch('assistant/conversations/:id') async renameConversation(@Req() req: Ctx, @Param('id') id: string, @Body() dto: RenameConversationDto) {
+    const title = dto.title.trim();
+    if (!title) throw new BadRequestException('Title cannot be empty');
+    const updated = await this.db.conversation.updateMany({
+      where: { id, organizationId: req.organizationId, userId: req.user.sub },
+      data: { title },
+    });
+    if (!updated.count) throw new NotFoundException('Conversation not found for this user');
+    return { id, title };
+  }
+  @Delete('assistant/conversations/:id') async deleteConversation(@Req() req: Ctx, @Param('id') id: string) {
+    const deleted = await this.db.conversation.deleteMany({
+      where: { id, organizationId: req.organizationId, userId: req.user.sub },
+    });
+    if (!deleted.count) throw new NotFoundException('Conversation not found for this user');
+    return { deleted: true };
+  }
   @Post('assistant/voice/session') @Throttle({ default: { limit: 5, ttl: 60_000 } }) async createVoiceSession(@Req() req: Ctx, @Body() dto: VoiceSessionDto) {
+    const userId = req.user?.sub;
     const conversation = dto.conversationId
-      ? await this.db.conversation.findFirst({ where: { id: dto.conversationId, organizationId: req.organizationId } })
-      : await this.db.conversation.create({ data: { organizationId: req.organizationId } });
+      ? await this.db.conversation.findFirst({ where: { id: dto.conversationId, organizationId: req.organizationId, ...(userId ? { OR: [{ userId }, { userId: null }] } : {}) } })
+      : await this.db.conversation.create({ data: { organizationId: req.organizationId, ...(userId ? { userId } : {}), title: 'Voice session' } });
     if (!conversation) throw new NotFoundException('Conversation not found for this organization');
-    const history = await this.db.message.findMany({ where: { conversationId: conversation.id }, orderBy: { createdAt: 'asc' }, take: 20 });
-    const live = await this.ai.createVoiceSession(history.slice(-12).map(message => ({ role: message.role as 'user' | 'assistant', content: message.content })));
+    const [history, memoryContext] = await Promise.all([
+      this.db.message.findMany({ where: { conversationId: conversation.id }, orderBy: { createdAt: 'asc' }, take: 20 }),
+      userId && this.memory ? this.memory.loadContext(userId, req.organizationId) : Promise.resolve({} as { userName?: string; memories?: string[] }),
+    ]);
+    const live = await this.ai.createVoiceSession(history.slice(-12).map(message => ({ role: message.role as 'user' | 'assistant', content: message.content })), memoryContext);
     return { conversationId: conversation.id, ...live };
   }
   @Post('assistant/voice/:conversationId/knowledge') @Throttle({ default: { limit: 30, ttl: 60_000 } }) async voiceKnowledge(@Req() req: Ctx, @Param('conversationId') conversationId: string, @Body() dto: VoiceKnowledgeDto) {
-    const conversation = await this.db.conversation.findFirst({ where: { id: conversationId, organizationId: req.organizationId }, select: { id: true } });
+    const userId = req.user?.sub;
+    const conversation = await this.db.conversation.findFirst({ where: { id: conversationId, organizationId: req.organizationId, ...(userId ? { OR: [{ userId }, { userId: null }] } : {}) }, select: { id: true } });
     if (!conversation) throw new NotFoundException('Conversation not found for this organization');
     return this.ai.searchVoiceKnowledge(req.organizationId, dto.query);
   }
   @Post('assistant/voice/:conversationId/transcript') @Throttle({ default: { limit: 120, ttl: 60_000 } }) async saveVoiceTranscript(@Req() req: Ctx, @Param('conversationId') conversationId: string, @Body() dto: VoiceTranscriptDto) {
-    const conversation = await this.db.conversation.findFirst({ where: { id: conversationId, organizationId: req.organizationId }, select: { id: true } });
+    const userId = req.user?.sub;
+    const conversation = await this.db.conversation.findFirst({ where: { id: conversationId, organizationId: req.organizationId, ...(userId ? { OR: [{ userId }, { userId: null }] } : {}) }, select: { id: true } });
     if (!conversation) throw new NotFoundException('Conversation not found for this organization');
     const message = await this.db.message.create({ data: { conversationId, role: dto.role, content: dto.content.trim() } });
+    if (dto.role === 'user' && userId && this.memory) {
+      await this.memory.recordFromMessage(userId, req.organizationId, dto.content).catch(() => undefined);
+    }
     return { id: message.id, saved: true };
   }
   @Post('assistant/voice/:conversationId/end') @Throttle({ default: { limit: 10, ttl: 60_000 } }) async endVoiceSession(@Req() req: Ctx, @Param('conversationId') conversationId: string, @Body() dto: VoiceEndDto) {
-    const conversation = await this.db.conversation.findFirst({ where: { id: conversationId, organizationId: req.organizationId }, select: { id: true } });
+    const userId = req.user?.sub;
+    const conversation = await this.db.conversation.findFirst({ where: { id: conversationId, organizationId: req.organizationId, ...(userId ? { OR: [{ userId }, { userId: null }] } : {}) }, select: { id: true } });
     if (!conversation) throw new NotFoundException('Conversation not found for this organization');
     return this.ai.endVoiceSession(dto.interactionId, dto.authToken);
   }

@@ -245,7 +245,7 @@ def test_live_interaction_uses_server_locked_config_and_returns_only_scoped_toke
 @pytest.mark.asyncio
 async def test_live_session_route_requires_gemini_live_capability(monkeypatch):
     class FakeProvider:
-        async def create_live_interaction(self, history):
+        async def create_live_interaction(self, history, user_name=None, memories=None):
             return {"interactionId": "int-1", "authToken": "auth_tokens/temp"}
 
     monkeypatch.setattr(main, "get_provider", FakeProvider)
@@ -347,3 +347,32 @@ async def test_company_followup_uses_rag_and_stream_sends_deltas(monkeypatch):
     assert calls == ["tenant-b"]
     assert '"text": "First "' in body and '"text": "token"' in body
     assert '"type": "done"' in body
+
+
+@pytest.mark.asyncio
+async def test_assistant_includes_user_identity_and_memories_without_caching(monkeypatch):
+    seen = {}
+    cache_calls = []
+
+    async def fake_get_cache(*args):
+        cache_calls.append(args)
+        return "cached-wrong-user"
+
+    class FakeProvider:
+        mode = "gemini-generated"
+
+        async def answer(self, question, context, history):
+            seen["context"] = context
+            return "Your name is Muhib Khan."
+
+    monkeypatch.setattr(main, "get_general_answer", fake_get_cache)
+    monkeypatch.setattr(main, "get_provider", FakeProvider)
+    result = await main.ask(main.AskRequest(
+        organization_id="tenant-a",
+        question="What is my name?",
+        user_name="Muhib Khan",
+        memories=["Prefers concise TypeScript examples"],
+    ))
+    assert result["answer"] == "Your name is Muhib Khan."
+    assert cache_calls == []
+    assert any("Muhib Khan" in item and "Prefers concise TypeScript examples" in item for item in seen["context"])

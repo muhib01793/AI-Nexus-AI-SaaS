@@ -77,12 +77,19 @@ export class AiClient {
       throw new ServiceUnavailableException('AI service is unavailable');
     }
   }
-  async createVoiceSession(history: Array<{ role: 'user' | 'assistant'; content: string }>) {
+  async createVoiceSession(
+    history: Array<{ role: 'user' | 'assistant'; content: string }>,
+    memory?: { userName?: string; memories?: string[] },
+  ) {
     try {
       const response = await fetch(`${this.config.get('AI_SERVICE_URL', 'http://localhost:8000')}/v1/voice/session`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-ai-service-token': this.config.get('AI_SERVICE_TOKEN', 'local-development-token-change-before-deploy') },
-        body: JSON.stringify({ history }),
+        body: JSON.stringify({
+          history,
+          ...(memory?.userName ? { user_name: memory.userName } : {}),
+          ...(memory?.memories?.length ? { memories: memory.memories } : {}),
+        }),
         signal: AbortSignal.timeout(30_000),
       });
       if (!response.ok) throw new ServiceUnavailableException('Real-time voice is temporarily unavailable. Check Gemini configuration and retry.');
