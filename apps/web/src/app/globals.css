@@ -197,6 +197,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .conversation-item:hover, .conversation-item.active { border-color: var(--line); background: var(--surface-soft); }
 .conversation-item > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .conversation-item small { color: var(--quiet); font-size: 9px; }
+.conversation-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; }
+.conversation-actions { display: flex; gap: 2px; }
+.icon-btn { padding: 4px 6px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--quiet); font-size: 11px; cursor: pointer; }
+.icon-btn:hover { border-color: var(--line); color: var(--ink); background: var(--surface-soft); }
+.memory-panel { margin-bottom: 15px; padding: 16px; }
+.memory-grid { display: grid; gap: 12px; }
+.memory-list { display: grid; gap: 8px; max-height: 220px; overflow-y: auto; }
+.memory-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); }
 .chat { min-height: calc(100vh - 218px); display: flex; flex-direction: column; padding: 18px clamp(14px, 2.6vw, 34px); }
 .messages { width: min(100%, 900px); flex: 1; overflow: auto; align-self: center; padding: 6px 0 24px; scroll-behavior: smooth; }
 .bubble { max-width: 82%; margin: 12px 0; padding: 13px 16px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface-soft); color: var(--ink); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
