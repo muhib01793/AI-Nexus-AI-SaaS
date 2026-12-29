@@ -129,7 +129,7 @@ def test_fallback_model_is_used_after_primary_retries_are_exhausted(monkeypatch,
 def test_invalid_api_key_is_not_retried_or_sent_to_fallback():
     client = FakeClient(outcomes=[transient_error(403)])
     provider = GeminiProvider(api_key="test-key", client=client)
-    with pytest.raises(RuntimeError, match="rejected the API key"):
+    with pytest.raises(RuntimeError, match="Gemini rejected GEMINI_API_KEY"):
         asyncio.run(provider.answer("Question", [], []))
     assert client.models.generated_models == [settings.gemini_model]
 
@@ -176,6 +176,7 @@ def test_streaming_retries_before_first_token_but_not_after(monkeypatch, no_retr
             return chunks()
     broken = FakeClient()
     broken.models = BrokenStreamModels()
+    broken.aio.models = broken.models
     provider = GeminiProvider(api_key="test-key", client=broken)
     async def collect_broken():
         return [part async for part in provider.stream_answer("Question", [], [])]

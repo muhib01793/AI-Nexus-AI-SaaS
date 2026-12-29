@@ -153,7 +153,7 @@ class GeminiProvider(Provider):
 
     async def create_live_interaction(self, history: list[dict]) -> dict[str, str]:
         """Create a non-persisted Live interaction and mint its scoped browser token."""
-        if not hasattr(self.client, "interactions"):
+        if not hasattr(self.client.aio, "interactions"):
             raise RuntimeError("The installed Google Gen AI SDK does not support Live Interactions.")
         system_instruction = (
             "You are AI Nexus, a concise and helpful voice assistant. Use natural spoken language. "
