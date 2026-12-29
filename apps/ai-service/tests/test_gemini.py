@@ -205,6 +205,76 @@ def test_sdk_retries_are_disabled_so_provider_attempt_limit_is_exact(monkeypatch
     assert retry_options.attempts == 1
 
 
+def test_live_interaction_uses_server_locked_config_and_returns_only_scoped_token(monkeypatch):
+    calls = {}
+
+    class FakeAuthTokens:
+        async def create(self, interaction_id, **kwargs):
+            calls["token_interaction_id"] = interaction_id
+            calls["token_options"] = kwargs
+            return SimpleNamespace(auth_token="auth_tokens/temporary", expires_at="2030-01-01T00:20:00Z")
+
+    class FakeInteractions:
+        auth_tokens = FakeAuthTokens()
+
+        async def create(self, **kwargs):
+            calls["interaction"] = kwargs
+            return SimpleNamespace(id="interaction-1")
+
+    provider = GeminiProvider(api_key="test-only-key", client=FakeClient())
+    provider.client.aio.interactions = FakeInteractions()
+    monkeypatch.setattr(settings, "gemini_live_model", "gemini-live-1")
+    result = asyncio.run(provider.create_live_interaction([
+        {"role": "user", "content": "What is our refund policy?"},
+        {"role": "assistant", "content": "I can search your organization knowledge."},
+    ]))
+    request = calls["interaction"]
+    assert request["model"] == "gemini-live-1"
+    assert request["store"] is False
+    assert request["generation_config"]["response_modalities"] == ["AUDIO"]
+    assert request["generation_config"]["speech_config"]["voice"] == "Fola"
+    assert request["input_mode"] == "silent"
+    assert "What is our refund policy?" in request["input"]
+    assert request["tools"][0]["name"] == "search_company_knowledge"
+    assert calls["token_interaction_id"] == "interaction-1"
+    assert calls["token_options"]["api_version"] == "v1beta"
+    assert result == {"interactionId": "interaction-1", "authToken": "auth_tokens/temporary", "expiresAt": "2030-01-01T00:20:00Z"}
+
+
+@pytest.mark.asyncio
+async def test_live_session_route_requires_gemini_live_capability(monkeypatch):
+    class FakeProvider:
+        async def create_live_interaction(self, history):
+            return {"interactionId": "int-1", "authToken": "auth_tokens/temp"}
+
+    monkeypatch.setattr(main, "get_provider", FakeProvider)
+    response = await main.create_voice_session(main.VoiceSessionRequest(history=[{"role": "user", "content": "hello"}]))
+    assert response["interactionId"] == "int-1"
+
+    class NonLiveProvider:
+        pass
+
+    monkeypatch.setattr(main, "get_provider", NonLiveProvider)
+    with pytest.raises(main.HTTPException) as failure:
+        await main.create_voice_session(main.VoiceSessionRequest())
+    assert failure.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_live_knowledge_search_keeps_server_supplied_tenant(monkeypatch):
+    calls = []
+
+    async def fake_retrieve(organization_id, query, limit):
+        calls.append((organization_id, query, limit))
+        return [{"id": "chunk-1", "documentId": "doc-1", "fileName": "policy.txt", "text": "Refunds are available for 30 days.", "distance": 0.1}]
+
+    monkeypatch.setattr(main, "retrieve", fake_retrieve)
+    response = await main.search_voice_knowledge(main.KnowledgeSearchRequest(organization_id="tenant-a", query="refund policy"))
+    assert calls == [("tenant-a", "refund policy", 3)]
+    assert response["knowledge_used"] is True
+    assert response["sources"][0]["documentId"] == "doc-1"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("retrieved", [[], [{
     "id": "chunk-1", "documentId": "doc-1", "fileName": "guide.txt",

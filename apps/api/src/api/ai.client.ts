@@ -77,6 +77,53 @@ export class AiClient {
       throw new ServiceUnavailableException('AI service is unavailable');
     }
   }
+  async createVoiceSession(history: Array<{ role: 'user' | 'assistant'; content: string }>) {
+    try {
+      const response = await fetch(`${this.config.get('AI_SERVICE_URL', 'http://localhost:8000')}/v1/voice/session`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-ai-service-token': this.config.get('AI_SERVICE_TOKEN', 'local-development-token-change-before-deploy') },
+        body: JSON.stringify({ history }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) throw new ServiceUnavailableException('Real-time voice is temporarily unavailable. Check Gemini configuration and retry.');
+      const result = await response.json() as { interactionId?: string; authToken?: string; expiresAt?: string };
+      if (!result.interactionId || !result.authToken) throw new ServiceUnavailableException('Voice service returned an invalid session.');
+      return result;
+    } catch (error) {
+      if (error instanceof ServiceUnavailableException) throw error;
+      throw new ServiceUnavailableException('Real-time voice is temporarily unavailable. Please retry.');
+    }
+  }
+  async searchVoiceKnowledge(organizationId: string, query: string) {
+    try {
+      const response = await fetch(`${this.config.get('AI_SERVICE_URL', 'http://localhost:8000')}/v1/voice/knowledge-search`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-ai-service-token': this.config.get('AI_SERVICE_TOKEN', 'local-development-token-change-before-deploy') },
+        body: JSON.stringify({ organization_id: organizationId, query }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) throw new ServiceUnavailableException('Company knowledge search is temporarily unavailable.');
+      return await response.json() as { sources: Array<{ documentId: string; fileName: string; excerpt: string }>; knowledge_used: boolean };
+    } catch (error) {
+      if (error instanceof ServiceUnavailableException) throw error;
+      throw new ServiceUnavailableException('Company knowledge search is temporarily unavailable.');
+    }
+  }
+  async endVoiceSession(interactionId: string, authToken: string) {
+    try {
+      const response = await fetch(`${this.config.get('AI_SERVICE_URL', 'http://localhost:8000')}/v1/voice/session/end`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-ai-service-token': this.config.get('AI_SERVICE_TOKEN', 'local-development-token-change-before-deploy') },
+        body: JSON.stringify({ interaction_id: interactionId, auth_token: authToken }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!response.ok) throw new ServiceUnavailableException('Temporary voice credential cleanup failed.');
+      return { revoked: true };
+    } catch (error) {
+      if (error instanceof ServiceUnavailableException) throw error;
+      throw new ServiceUnavailableException('Temporary voice credential cleanup failed.');
+    }
+  }
   async get(path: string) {
     try {
       const response = await fetch(`${this.config.get('AI_SERVICE_URL', 'http://localhost:8000')}${path}`, { headers: { 'x-ai-service-token': this.config.get('AI_SERVICE_TOKEN', 'local-development-token-change-before-deploy') }, signal: AbortSignal.timeout(45_000) });

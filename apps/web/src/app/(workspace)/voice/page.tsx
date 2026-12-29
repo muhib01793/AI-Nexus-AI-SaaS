@@ -1,145 +1,103 @@
-﻿'use client';
+'use client';
 
-import { useRef, useState } from 'react';
-import { streamAssistant } from '@/lib/voice';
-import { AssistantMarkdown } from '@/components/assistant-markdown';
+import { useEffect, useRef, useState } from 'react';
+import { startLiveVoice, type LiveVoiceControls, type VoiceLine, type VoiceStatus } from '@/lib/live-voice';
 
-type SpeechRecognitionResult = { 0: { transcript: string } };
-type SpeechRecognitionEvent = { results: ArrayLike<SpeechRecognitionResult> };
-type SpeechRec = {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((event: SpeechRecognitionEvent) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-};
-type SpeechConstructor = new () => SpeechRec;
-
-declare global {
-  interface Window {
-    SpeechRecognition?: SpeechConstructor;
-    webkitSpeechRecognition?: SpeechConstructor;
-  }
-}
-
-const speechErrors: Record<string, string> = {
-  'not-allowed': 'Microphone permission was denied. Allow microphone access in your browser settings and try again.',
-  'service-not-allowed': 'The browser speech service is not allowed. Check browser privacy settings.',
-  'audio-capture': 'No microphone is available. Connect or enable a microphone and retry.',
-  'no-speech': 'No speech was detected. Try again and speak after listening starts.',
-  network: 'The browser speech recognition service could not be reached. Check your connection and retry.',
+const labels: Record<VoiceStatus | 'ready', string> = {
+  ready: 'Ready when you are', connecting: 'Connecting securely…', listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking',
+  paused: 'Paused', reconnecting: 'Reconnecting…', ended: 'Session ended',
 };
 
 export default function Voice() {
-  const [status, setStatus] = useState<'idle' | 'listening' | 'processing' | 'streaming' | 'speaking'>('idle');
-  const [text, setText] = useState('');
-  const [answer, setAnswer] = useState('');
-  const [conversation, setConversation] = useState('');
+  const [status, setStatus] = useState<VoiceStatus | 'ready'>('ready');
+  const [lines, setLines] = useState<VoiceLine[]>([]);
+  const [muted, setMuted] = useState(false);
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [deviceId, setDeviceId] = useState('');
   const [error, setError] = useState('');
-  const recognition = useRef<SpeechRec | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  const controlsRef = useRef<LiveVoiceControls | null>(null);
+  const conversationRef = useRef<string | undefined>(undefined);
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const active = status !== 'ready' && status !== 'ended';
 
-  function start() {
-    setError('');
-    const Speech = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-    if (!Speech) {
-      setError('Speech recognition is unavailable in this browser. Try a supported Chromium browser or use the AI Assistant text chat.');
-      return;
-    }
-    try {
-      const current = new Speech();
-      recognition.current = current;
-      current.lang = navigator.language || 'en-US';
-      current.continuous = false;
-      current.interimResults = false;
-      current.onresult = event => {
-        const transcript = event.results[0]?.[0]?.transcript?.trim() ?? '';
-        if (!transcript) {
-          setError('No speech was transcribed. Try again and speak after listening starts.');
-          setStatus('idle');
-          return;
-        }
-        setText(transcript);
-        setAnswer('');
-        void ask(transcript);
-      };
-      current.onerror = event => {
-        setError(speechErrors[event.error] ?? `Speech recognition failed (${event.error}). Check microphone permission and retry.`);
-        setStatus('idle');
-      };
-      current.onend = () => setStatus(value => value === 'listening' ? 'idle' : value);
-      current.start();
-      setStatus('listening');
-    } catch {
-      setError('Could not start microphone capture. Check browser microphone permission and use localhost or HTTPS.');
-      setStatus('idle');
-    }
-  }
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
+  }, [lines]);
+  useEffect(() => {
+    const refreshDevices = () => { void navigator.mediaDevices?.enumerateDevices().then(items => setDevices(items.filter(item => item.kind === 'audioinput'))).catch(() => undefined); };
+    refreshDevices();
+    navigator.mediaDevices?.addEventListener('devicechange', refreshDevices);
+    return () => navigator.mediaDevices?.removeEventListener('devicechange', refreshDevices);
+  }, []);
+  useEffect(() => () => { void controlsRef.current?.stop(); }, []);
 
-  async function ask(transcript: string) {
-    if (!transcript.trim()) return;
-    setStatus('processing');
+  async function start() {
     setError('');
-    const controller = new AbortController();
-    abortRef.current = controller;
-    let streamedText = '';
+    setLines([]);
+    if (!audioRef.current) return;
     try {
-      const result = await streamAssistant(transcript, conversation || undefined, controller.signal, delta => {
-        streamedText += delta;
-        setAnswer(streamedText);
-        setStatus('streaming');
-      }, setConversation);
-      setConversation(result.conversationId);
-      setAnswer(result.answer);
-      if ('speechSynthesis' in window) {
-        setStatus('speaking');
-        const utterance = new SpeechSynthesisUtterance(result.answer);
-        utterance.onend = () => setStatus('idle');
-        utterance.onerror = () => {
-          setError('The answer is ready, but browser speech playback failed.');
-          setStatus('idle');
-        };
-        window.speechSynthesis.cancel();
-        window.speechSynthesis.speak(utterance);
-      } else {
-        setError('The answer is ready, but text-to-speech is unavailable in this browser.');
-        setStatus('idle');
-      }
+      controlsRef.current = await startLiveVoice(audioRef.current, {
+        onStatus: setStatus,
+        onLine: line => setLines(current => [...current, line]),
+        onError: setError,
+      }, conversationRef.current, deviceId || undefined);
+      conversationRef.current = controlsRef.current.conversationId;
+      void navigator.mediaDevices?.enumerateDevices().then(items => setDevices(items.filter(item => item.kind === 'audioinput'))).catch(() => undefined);
     } catch (cause) {
-      if (controller.signal.aborted) { setStatus('idle'); return; }
-      setError(cause instanceof Error ? cause.message : 'Assistant unavailable. Retry the recognized question.');
-      setStatus('idle');
-    } finally {
-      abortRef.current = null;
+      setStatus('ended');
+      setError(cause instanceof Error ? cause.message : 'Could not start the Gemini voice session. Please retry.');
     }
   }
 
-  function stop() {
-    recognition.current?.stop();
-    abortRef.current?.abort();
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-    setStatus('idle');
+  async function stop() {
+    await controlsRef.current?.stop();
+    controlsRef.current = null;
+  }
+
+  function togglePause() {
+    if (status === 'paused') controlsRef.current?.resume();
+    else controlsRef.current?.pause();
+  }
+
+  function toggleMute() {
+    const next = !muted;
+    setMuted(next);
+    controlsRef.current?.mute(next);
   }
 
   return <main className="content">
-    <div className="pagehead"><div><div className="eyebrow">Browser voice interface</div><h1 className="title">Voice assistant</h1>
-      <p className="subtitle">Your spoken question is transcribed in the browser, answered by the same Gemini assistant, and read aloud.</p>
+    <div className="pagehead"><div><div className="eyebrow">Gemini Live · WebRTC</div><h1 className="title">Voice assistant</h1>
+      <p className="subtitle">Speak naturally, interrupt while the assistant is talking, and ask questions about your organization’s indexed knowledge.</p>
     </div></div>
-    <section className="panel" style={{ maxWidth: 760 }}>
-      <div className="avatar" style={{ height: 58, width: 58, fontSize: 22, marginBottom: 18 }}>◖</div>
-      <h2 className="panel-title">{status === 'listening' ? 'Listening…' : status === 'processing' ? 'Connecting…' : status === 'streaming' ? 'Answering…' : status === 'speaking' ? 'Speaking…' : 'Ready when you are'}</h2>
-      <p className="panel-subtitle">Choose Start listening and allow microphone access when your browser asks. Voice turns use your authenticated organization session.</p>
-      <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}>
-        <button className="btn" onClick={start} disabled={status !== 'idle'}>Start listening</button>
-        <button className="btn secondary" onClick={stop}>Stop / end</button>
-        {text && status === 'idle' && error && <button className="btn secondary" onClick={() => void ask(text)}>Retry answer</button>}
+    <section className="panel" style={{ maxWidth: 820 }}>
+      <div className={`avatar ${active ? 'voice-active' : ''}`} style={{ height: 58, width: 58, fontSize: 22, marginBottom: 18 }} aria-hidden="true">◖</div>
+      <h2 className="panel-title" aria-live="polite">{labels[status]}</h2>
+      <p className="panel-subtitle">Audio connects directly to Google using a short-lived credential. Your permanent Gemini API key stays on the server.</p>
+      <div className="voice-visualizer" aria-hidden="true">
+        {Array.from({ length: 29 }, (_, index) => <span key={index} className="voice-bar" style={{ height: `${8 + ((index * 17) % 28)}px`, animationPlayState: active && !muted && status !== 'paused' ? 'running' : 'paused' }} />)}
       </div>
-      {text && <div className="listitem sectionspace"><span className="micro">Recognized speech</span><p>{text}</p></div>}
-      {answer && <div className="listitem sectionspace"><span className="micro">Gemini response</span><AssistantMarkdown content={answer} /></div>}
+      {!active && devices.length > 1 && <label className="field" style={{ display: 'block', maxWidth: 360, marginBottom: 14 }}>
+        <span className="micro">Microphone</span>
+        <select className="input" value={deviceId} onChange={event => setDeviceId(event.target.value)} aria-label="Choose microphone">
+          <option value="">System default</option>
+          {devices.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `Microphone ${index + 1}`}</option>)}
+        </select>
+      </label>}
+      <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}>
+        {!active ? <button className="btn" onClick={() => void start()}>Start voice session</button> : <>
+          <button className="btn secondary" onClick={toggleMute} aria-pressed={muted}>{muted ? 'Unmute microphone' : 'Mute microphone'}</button>
+          <button className="btn secondary" onClick={togglePause}>{status === 'paused' ? 'Resume session' : 'Pause session'}</button>
+          <button className="btn secondary" onClick={() => void stop()}>End session</button>
+        </>}
+      </div>
+      {lines.length > 0 && <div className="voice-transcript sectionspace" ref={scrollRef} aria-label="Live conversation transcript" aria-live="polite" style={{ maxHeight: 380, overflowY: 'auto' }}>
+        {lines.map((line, index) => <article className="listitem" key={`${line.at}-${index}`} style={{ marginBottom: 9 }}>
+          <span className="micro">{line.role === 'user' ? 'You' : 'AI Nexus'}</span><p style={{ margin: '6px 0 0', whiteSpace: 'pre-wrap' }}>{line.text}</p>
+        </article>)}
+      </div>}
       {error && <div className="notice error sectionspace" role="alert">{error}</div>}
+      <audio ref={audioRef} autoPlay playsInline aria-label="Gemini voice response audio" />
     </section>
   </main>;
 }

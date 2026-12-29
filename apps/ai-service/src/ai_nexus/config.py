@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-3.5-flash-lite"
     gemini_fallback_model: str = "gemini-3.8-flash"
+    gemini_live_model: str = "gemini-live-1"
     gemini_embedding_model: str = "gemini-embedding-001"
     gemini_timeout_seconds: float = Field(default=45.0, ge=5.0, le=120.0)
     rag_max_distance: float = Field(default=0.72, ge=0.0, le=2.0)

@@ -1,4 +1,5 @@
 import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Headers, NotFoundException, Param, Post, Req, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
@@ -14,6 +15,10 @@ class CreateTicketDto { @ApiProperty({ minLength: 2, maxLength: 200 }) @IsString
 class CreateCustomerDto { @ApiProperty({ minLength: 2, maxLength: 160 }) @IsString() @Length(2, 160) name!: string; @ApiPropertyOptional() @IsOptional() @IsString() @Length(3, 254) email?: string; @ApiPropertyOptional() @IsOptional() @IsString() @Length(1, 160) company?: string; }
 class CreateLeadDto { @ApiProperty({ minLength: 2, maxLength: 160 }) @IsString() @Length(2, 160) name!: string; @ApiPropertyOptional() @IsOptional() @IsString() @Length(3, 254) email?: string; @ApiPropertyOptional() @IsOptional() @IsString() @Length(1, 160) company?: string; }
 class AskDto { @ApiProperty({ minLength: 1, maxLength: 8000 }) @IsString() @Length(1, 8000) question!: string; @ApiPropertyOptional() @IsOptional() @IsString() conversationId?: string; }
+class VoiceSessionDto { @ApiPropertyOptional() @IsOptional() @IsString() conversationId?: string; }
+class VoiceTranscriptDto { @ApiProperty({ enum: ['user', 'assistant'] }) @IsIn(['user', 'assistant']) role!: 'user' | 'assistant'; @ApiProperty({ minLength: 1, maxLength: 8000 }) @IsString() @Length(1, 8000) content!: string; }
+class VoiceKnowledgeDto { @ApiProperty({ minLength: 1, maxLength: 2000 }) @IsString() @Length(1, 2000) query!: string; }
+class VoiceEndDto { @ApiProperty() @IsString() @Length(1, 256) interactionId!: string; @ApiProperty() @IsString() @Length(20, 512) authToken!: string; }
 class CreateWorkflowDto { @ApiProperty({ minLength: 2, maxLength: 120 }) @IsString() @Length(2, 120) name!: string; @ApiProperty({ minLength: 2, maxLength: 80 }) @IsString() @Length(2, 80) trigger!: string; }
 type Ctx = Request & { user: { sub: string }; organizationId: string; membershipRole: string };
 type UploadFile = { buffer: Buffer; mimetype: string; originalname: string };
@@ -135,6 +140,31 @@ export class BusinessController {
     return { conversationId: conversation.id, ...output };
   }
   @Get('assistant/conversations') conversations(@Req() req: Ctx) { return this.db.conversation.findMany({ where: { organizationId: req.organizationId }, include: { messages: { orderBy: { createdAt: 'asc' }, take: 50 } }, orderBy: { createdAt: 'desc' }, take: 50 }); }
+  @Post('assistant/voice/session') @Throttle({ default: { limit: 5, ttl: 60_000 } }) async createVoiceSession(@Req() req: Ctx, @Body() dto: VoiceSessionDto) {
+    const conversation = dto.conversationId
+      ? await this.db.conversation.findFirst({ where: { id: dto.conversationId, organizationId: req.organizationId } })
+      : await this.db.conversation.create({ data: { organizationId: req.organizationId } });
+    if (!conversation) throw new NotFoundException('Conversation not found for this organization');
+    const history = await this.db.message.findMany({ where: { conversationId: conversation.id }, orderBy: { createdAt: 'asc' }, take: 20 });
+    const live = await this.ai.createVoiceSession(history.slice(-12).map(message => ({ role: message.role as 'user' | 'assistant', content: message.content })));
+    return { conversationId: conversation.id, ...live };
+  }
+  @Post('assistant/voice/:conversationId/knowledge') @Throttle({ default: { limit: 30, ttl: 60_000 } }) async voiceKnowledge(@Req() req: Ctx, @Param('conversationId') conversationId: string, @Body() dto: VoiceKnowledgeDto) {
+    const conversation = await this.db.conversation.findFirst({ where: { id: conversationId, organizationId: req.organizationId }, select: { id: true } });
+    if (!conversation) throw new NotFoundException('Conversation not found for this organization');
+    return this.ai.searchVoiceKnowledge(req.organizationId, dto.query);
+  }
+  @Post('assistant/voice/:conversationId/transcript') @Throttle({ default: { limit: 120, ttl: 60_000 } }) async saveVoiceTranscript(@Req() req: Ctx, @Param('conversationId') conversationId: string, @Body() dto: VoiceTranscriptDto) {
+    const conversation = await this.db.conversation.findFirst({ where: { id: conversationId, organizationId: req.organizationId }, select: { id: true } });
+    if (!conversation) throw new NotFoundException('Conversation not found for this organization');
+    const message = await this.db.message.create({ data: { conversationId, role: dto.role, content: dto.content.trim() } });
+    return { id: message.id, saved: true };
+  }
+  @Post('assistant/voice/:conversationId/end') @Throttle({ default: { limit: 10, ttl: 60_000 } }) async endVoiceSession(@Req() req: Ctx, @Param('conversationId') conversationId: string, @Body() dto: VoiceEndDto) {
+    const conversation = await this.db.conversation.findFirst({ where: { id: conversationId, organizationId: req.organizationId }, select: { id: true } });
+    if (!conversation) throw new NotFoundException('Conversation not found for this organization');
+    return this.ai.endVoiceSession(dto.interactionId, dto.authToken);
+  }
   @Post('agent/tickets/:id/recommend') async recommend(@Req() req: Ctx, @Param('id') id: string) {
     const ticket = await this.db.ticket.findFirst({ where: { id, organizationId: req.organizationId } });
     if (!ticket) throw new NotFoundException('Ticket not found');

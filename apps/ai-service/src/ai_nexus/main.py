@@ -37,11 +37,62 @@ class IndexRequest(BaseModel):
     mime_type: str
     text: str = Field(min_length=1, max_length=2_000_000)
 
+class VoiceSessionRequest(BaseModel):
+    history: list[HistoryMessage] = Field(default_factory=list, max_length=12)
+
+class KnowledgeSearchRequest(BaseModel):
+    organization_id: str = Field(min_length=1, max_length=128)
+    query: str = Field(min_length=1, max_length=2000)
+
+class VoiceEndRequest(BaseModel):
+    interaction_id: str = Field(min_length=1, max_length=256)
+    auth_token: str = Field(min_length=20, max_length=512)
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     yield
 
 app = FastAPI(title="AI Nexus Intelligence API", version="0.1.0", lifespan=lifespan)
+
+@app.post("/v1/voice/session", dependencies=[Depends(require_service_token)])
+async def create_voice_session(request: VoiceSessionRequest):
+    provider = get_provider()
+    if not hasattr(provider, "create_live_interaction"):
+        raise HTTPException(status_code=503, detail="Real-time voice requires the Gemini provider.")
+    try:
+        return await provider.create_live_interaction([item.model_dump() for item in request.history])
+    except RuntimeError as exc:
+        message = str(exc)
+        safe_details = (
+            "Gemini is selected but GEMINI_API_KEY is missing.",
+            "The installed Google Gen AI SDK does not support Live Interactions.",
+        )
+        detail = message if message.startswith(safe_details) else "Gemini voice service is temporarily unavailable."
+        raise HTTPException(status_code=503, detail=detail) from exc
+    except Exception as exc:
+        log.warning("Live voice session creation failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Gemini voice service is temporarily unavailable.") from exc
+
+@app.post("/v1/voice/knowledge-search", dependencies=[Depends(require_service_token)])
+async def search_voice_knowledge(request: KnowledgeSearchRequest):
+    try:
+        docs = await retrieve(request.organization_id, request.query, limit=3)
+        return {"sources": source_payload(docs), "knowledge_used": bool(docs)}
+    except Exception as exc:
+        log.warning("Voice knowledge retrieval failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Company knowledge search is temporarily unavailable.") from exc
+
+@app.post("/v1/voice/session/end", dependencies=[Depends(require_service_token)])
+async def end_voice_session(request: VoiceEndRequest):
+    provider = get_provider()
+    if not hasattr(provider, "revoke_live_token"):
+        raise HTTPException(status_code=503, detail="Real-time voice requires the Gemini provider.")
+    try:
+        await provider.revoke_live_token(request.interaction_id, request.auth_token)
+        return {"revoked": True}
+    except Exception as exc:
+        log.warning("Live voice credential revocation failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Voice credential cleanup is temporarily unavailable.") from exc
 
 @app.get("/health")
 def health():
