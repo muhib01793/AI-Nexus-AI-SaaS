@@ -188,6 +188,15 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .skeleton-card { min-height: 118px; }
 .skeleton-card .loading-line:first-child { width: 48%; }
 .skeleton-card .loading-line:last-child { width: 73%; height: 28px; margin-top: 20px; }
+.assistant-workspace { display: grid; grid-template-columns: minmax(200px, 245px) minmax(0, 1fr); align-items: stretch; gap: 15px; }
+.conversation-sidebar { max-height: calc(100vh - 190px); overflow-y: auto; padding: 13px; }
+.conversation-sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.conversation-sidebar-head .panel-title { margin: 0; }
+.conversation-items { display: grid; gap: 5px; }
+.conversation-item { width: 100%; min-width: 0; padding: 10px; display: grid; gap: 5px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--ink); text-align: left; cursor: pointer; }
+.conversation-item:hover, .conversation-item.active { border-color: var(--line); background: var(--surface-soft); }
+.conversation-item > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.conversation-item small { color: var(--quiet); font-size: 9px; }
 .chat { min-height: calc(100vh - 218px); display: flex; flex-direction: column; padding: 18px clamp(14px, 2.6vw, 34px); }
 .messages { width: min(100%, 900px); flex: 1; overflow: auto; align-self: center; padding: 6px 0 24px; scroll-behavior: smooth; }
 .bubble { max-width: 82%; margin: 12px 0; padding: 13px 16px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface-soft); color: var(--ink); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
@@ -252,6 +261,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .two { grid-template-columns: minmax(0, 1fr); }
   .dashboard-columns { grid-template-columns: minmax(0, 1fr); }
+  .assistant-workspace { grid-template-columns: 205px minmax(0, 1fr); }
 }
 
 @media (max-width: 760px) {
@@ -264,6 +274,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   .topbar-start, .userchip, .topbar-actions { gap: 8px; }
   .profile-name { display: none; }
   .content { padding: 23px 15px; }
+  .assistant-workspace { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .conversation-sidebar { max-height: none; padding: 10px; }
+  .conversation-sidebar-head { margin-bottom: 7px; }
+  .conversation-items { display: flex; overflow-x: auto; gap: 5px; }
+  .conversation-item { width: 170px; flex: 0 0 170px; }
   .pagehead { align-items: flex-start; margin-bottom: 18px; }
   .pagehead > .pill { margin-top: 4px; }
   .authpage { grid-template-columns: 1fr; }
