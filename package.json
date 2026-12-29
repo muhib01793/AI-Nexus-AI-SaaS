@@ -1,0 +1,26 @@
+{
+  "name": "ai-nexus",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/web",
+    "apps/api"
+  ],
+  "scripts": {
+    "dev:web": "npm --workspace apps/web run dev",
+    "dev:api": "npm --workspace apps/api run start:dev",
+    "build": "npm run build --workspace apps/api && npm run build --workspace apps/web",
+    "lint": "npm run lint --workspace apps/api && npm run lint --workspace apps/web",
+    "test": "npm run test --workspace apps/api && npm run test --workspace apps/web",
+    "test:e2e": "npm run test:e2e --workspace apps/api && npm run test:e2e --workspace apps/web",
+    "db:generate": "npm --workspace apps/api exec prisma generate",
+    "db:migrate": "npm --workspace apps/api exec prisma migrate deploy",
+    "db:dev": "npm --workspace apps/api exec prisma migrate dev"
+  },
+  "allowScripts": {
+    "@prisma/client@6.19.3": true,
+    "@prisma/engines@6.19.3": true,
+    "prisma@6.19.3": true,
+    "bcrypt@6.0.0": true
+  }
+}

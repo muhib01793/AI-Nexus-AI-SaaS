@@ -1,0 +1,16 @@
+node_modules/
+.next/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+__pycache__/
+.pytest_cache/
+.venv/
+*.py[cod]
+*.log
+data/
+*.db
+apps/ai-service/src/ai_nexus_ai_service.egg-info/
+apps/web/test-results/

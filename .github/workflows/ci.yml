@@ -1,0 +1,56 @@
+name: CI
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: nexus
+          POSTGRES_PASSWORD: nexus_test_only
+          POSTGRES_DB: ai_nexus
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U nexus -d ai_nexus"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:8-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://nexus:nexus_test_only@localhost:5432/ai_nexus?schema=public
+      REDIS_URL: redis://localhost:6379
+      API_PORT: 4000
+      WEB_ORIGIN: http://localhost:3000
+      AI_SERVICE_URL: http://localhost:8000
+      AI_SERVICE_TOKEN: ci-only-test-token-value-long-enough
+      JWT_ACCESS_SECRET: ci-access-secret-value-long-enough-to-satisfy-validation
+      JWT_REFRESH_SECRET: ci-refresh-secret-value-long-enough-and-distinct
+      AI_PROVIDER: mock
+      AI_DEV_MOCK: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: npm ci
+      - run: npm run db:generate
+      - run: npm run db:migrate
+      - run: npm run build
+      - run: npm test
+      - run: npm run lint
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - name: Python AI service tests
+        working-directory: apps/ai-service
+        run: python -m pip install -e '.[test]' && python -m pytest
