@@ -1,4 +1,5 @@
 from pydantic import Field, model_validator
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
@@ -22,6 +23,13 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://nexus:nexus_dev_only@localhost:5432/ai_nexus"
     ai_service_token: str = "local-development-token-change-before-deploy"
     upload_max_bytes: int = 10 * 1024 * 1024
+
+    @model_validator(mode="after")
+    def normalize_database_url(self):
+        parts = urlsplit(self.database_url)
+        query = urlencode([(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key.lower() != "schema"])
+        self.database_url = urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+        return self
 
     @model_validator(mode="after")
     def validate_production_secrets(self):
