@@ -27,6 +27,6 @@ async function bootstrap() {
   });
   app.enableCors({ origin: webOrigin, credentials: true });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
-  await app.listen(Number(process.env.API_PORT ?? 4000));
+  await app.listen(Number(process.env.PORT ?? process.env.API_PORT ?? 4000));
 }
 void bootstrap();
